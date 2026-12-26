@@ -11,9 +11,9 @@ import qs.modules.nexus.common
 // so a multi-monitor layout can be arranged visually instead of only
 // through the relative "right of X" pickers. Dragging snaps a tile's
 // edges to its neighbours', and on release reports the tile's new
-// logical position for the caller to persist via `IronlandCtl.outputsSet`
-// (as an explicit `--x`/`--y`, the same "at position" mode the manual
-// fields already use).
+// logical position for the caller to persist via
+// `IronlandCtl.outputsArrange` (the same "at position" mode the manual fields
+// use).
 ConnectedRect {
     id: root
 

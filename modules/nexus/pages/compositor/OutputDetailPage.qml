@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import Caelestia.Config
 import qs.components.controls
 import qs.services
@@ -13,6 +14,21 @@ PageBase {
     readonly property string name: root.nState.selectedOutputName
     readonly property var settings: IronlandCtl.config?.outputs[root.name] ?? null
     property var detectedRefreshRates: []
+    property var connected: [] // names of the connected monitors
+    // The monitor this one is placed relative to or duplicates, or "".
+    readonly property string target: {
+        const s = root.settings;
+        const p = s?.position;
+        return s?.mirror_of || p?.right_of || p?.left_of || p?.above || p?.below || "";
+    }
+    // What it can be placed relative to. An unplugged target stays listed.
+    readonly property list<string> targetNames: {
+        const names = new Set([...root.connected, ...Object.keys(IronlandCtl.config?.outputs ?? {})]);
+        if (root.target)
+            names.add(root.target);
+        names.delete(root.name);
+        return [...names].sort();
+    }
     // Rebuilt (and the previous items destroyed) whenever detectedRefreshRates
     // changes - which happens once, right after detectOutputs() resolves.
     property list<var> refreshMenuItems: [autoRefreshItem]
@@ -49,19 +65,26 @@ PageBase {
             return 6;
         if (!s.position)
             return 0;
-        if (s.position.right_of)
+        if (s.position.right_of !== undefined)
             return 1;
-        if (s.position.left_of)
+        if (s.position.left_of !== undefined)
             return 2;
-        if (s.position.above)
+        if (s.position.above !== undefined)
             return 3;
-        if (s.position.below)
+        if (s.position.below !== undefined)
             return 4;
         return 5;
     }
 
+    // Without a `target`, relative modes start from the current one, or else
+    // another connected monitor; the row below the mode then changes it.
     function applyMode(idx: int, target: string, x: string, y: string): void {
         const args = [];
+        if (idx !== 0 && idx !== 5) {
+            target = target || root.target || (root.targetNames.find(n => root.connected.includes(n)) ?? root.targetNames[0] ?? "");
+            if (!target)
+                return;
+        }
         switch (idx) {
         case 1:
             args.push("--right-of", target);
@@ -93,6 +116,7 @@ PageBase {
     Component.onCompleted: IronlandCtl.detectOutputs(outputs => {
         const found = outputs?.find(o => o.name === root.name);
         root.detectedRefreshRates = found?.refresh_rates ?? [];
+        root.connected = outputs?.map(o => o.name) ?? [];
 
         for (const item of root.refreshMenuItems)
             if (item !== autoRefreshItem)
@@ -147,24 +171,34 @@ PageBase {
         }
 
         SelectRow {
-            last: true
+            last: !targetRow.visible
             label: qsTr("Position")
+            subtext: root.targetNames.length ? "" : qsTr("Placing it next to another monitor needs a second one")
             menuOnTop: true
             menuItems: root.modeItems
             active: root.modeItems[root.modeIndex()]
-            onSelected: item => root.applyMode(root.modeItems.indexOf(item), targetField.value, xField.value, yField.value)
+            onSelected: item => root.applyMode(root.modeItems.indexOf(item), "", xField.value, yField.value)
         }
 
-        TextFieldRow {
-            id: targetField
+        SelectRow {
+            id: targetRow
 
-            first: true
             last: true
             visible: [1, 2, 3, 4, 6].includes(root.modeIndex())
-            label: qsTr("Relative to / duplicate of")
-            placeholderText: qsTr("other monitor's connector name")
-            value: root.settings?.position?.right_of ?? root.settings?.position?.left_of ?? root.settings?.position?.above ?? root.settings?.position?.below ?? root.settings?.mirror_of ?? ""
-            onEditingFinished: v => root.applyMode(root.modeIndex(), v, "", "")
+            label: root.modeIndex() === 6 ? qsTr("Duplicate of") : qsTr("Relative to")
+            menuOnTop: true
+            menuItems: targets.instances
+            active: targets.instances.find(i => i.modelData === root.target) ?? null
+            fallbackText: qsTr("Choose a monitor")
+            onSelected: item => root.applyMode(root.modeIndex(), (item as TargetItem).modelData, "", "")
+
+            Variants {
+                id: targets
+
+                model: root.targetNames
+
+                TargetItem {}
+            }
         }
 
         RowLayout {
@@ -208,6 +242,12 @@ PageBase {
                 root.nState.closeSubPage();
             }
         }
+    }
+
+    component TargetItem: MenuItem {
+        required property string modelData
+
+        text: modelData
     }
 
     component RefreshItem: MenuItem {

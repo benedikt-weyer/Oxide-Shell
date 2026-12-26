@@ -74,6 +74,37 @@ PageBase {
         return parts.join(" · ");
     }
 
+    // Saves the arrangement after `name` was dropped at (`x`, `y`). Every
+    // monitor that isn't placed relative to another one gets its position
+    // written down, so the others stay where the map shows them.
+    function placeMonitor(name: string, x: int, y: int): void {
+        const outs = root.cfg?.outputs ?? {};
+        const placed = root.arrangementMonitors.filter(m => {
+            const s = outs[m.name];
+            return m.name === name || !(s?.mirror_of || s?.position && s.position.x === undefined);
+        }).map(m => m.name === name ? {
+                name,
+                x,
+                y
+            } : {
+                name: m.name,
+                x: m.x,
+                y: m.y
+            });
+        const minX = Math.min(0, ...placed.map(p => p.x));
+        const minY = Math.min(0, ...placed.map(p => p.y));
+        for (const p of placed) {
+            p.x -= minX;
+            p.y -= minY;
+        }
+        // The map is refreshed once the compositor applied it (see
+        // onCfgChanged); only a failed edit has to put the tile back.
+        IronlandCtl.outputsArrange(placed, ok => {
+            if (!ok)
+                root.runDetect();
+        });
+    }
+
     function displayName(name: string): string {
         const detail = root.detected?.[name];
         if (!detail)
@@ -156,7 +187,7 @@ PageBase {
             visible: root.arrangementMonitors.length > 0
             monitors: root.arrangementMonitors
             primaryName: root.primaryOutputName
-            onPlaced: (name, x, y) => IronlandCtl.outputsSet(name, ["--x", String(x), "--y", String(y)], () => root.runDetect())
+            onPlaced: (name, x, y) => root.placeMonitor(name, x, y)
         }
 
         RowLayout {

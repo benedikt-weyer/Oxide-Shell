@@ -64,6 +64,7 @@ Singleton {
             scale_down: qsTr("Decrease output scale"),
             toggle_preview: qsTr("Toggle window preview"),
             rotate_output: qsTr("Rotate output"),
+            reset_outputs: qsTr("Reset all monitors to automatic"),
             toggle_tint: qsTr("Toggle debug tint"),
             toggle_decorations: qsTr("Toggle window decorations")
         })
@@ -168,6 +169,12 @@ Singleton {
 
     function outputsSet(name: string, extraArgs: list<string>, callback: var): void {
         run(["outputs", "set", name, ...extraArgs], result => finishEdit(result, callback));
+    }
+
+    // Puts several monitors at exact positions in one edit, so the compositor
+    // never applies half an arrangement. `positions` is `[{name, x, y}, ...]`.
+    function outputsArrange(positions: var, callback: var): void {
+        run(["outputs", "arrange", ...positions.map(p => `${p.name}=${p.x},${p.y}`)], result => finishEdit(result, callback));
     }
 
     function outputsRemove(name: string, callback: var): void {
