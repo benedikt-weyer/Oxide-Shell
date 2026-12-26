@@ -43,10 +43,7 @@ ConnectedRect {
 
         model: root.monitors
 
-        Tile {
-            required property var modelData
-            required property int index
-        }
+        Tile {}
     }
 
     component Tile: Rectangle {

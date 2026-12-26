@@ -190,10 +190,8 @@ Singleton {
         });
     }
 
-    // Points a pen/touch device at a monitor; an empty `output` goes back to
-    // letting the compositor pick one.
-    function tabletAssign(name: string, output: string, callback: var): void {
-        run(output ? ["tablets", "set", name, output] : ["tablets", "unset", name], result => finishEdit(result, callback));
+    function tabletsSet(name: string, extraArgs: list<string>, callback: var): void {
+        run(["tablets", "set", name, ...extraArgs], result => finishEdit(result, callback));
     }
 
     // Currently connected pen and touch devices, as `{name, pen, touch}`.

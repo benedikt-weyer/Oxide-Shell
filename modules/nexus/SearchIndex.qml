@@ -18,6 +18,7 @@ QtObject {
         {label: qsTr("Local wallpapers"), sub: "", path: "Wallpaper & style › Wallpapers", page: 0, stack: [1]},
         {label: qsTr("Arrangement"), sub: "", path: "Displays", page: 1, stack: []},
         {label: qsTr("Pen and touch"), sub: "", path: "Displays", page: 1, stack: []},
+        {label: qsTr("Input rotation"), sub: qsTr("Added to the monitor's rotation"), path: "Displays", page: 1, stack: []},
         {label: qsTr("Colour"), sub: "", path: "Displays", page: 1, stack: []},
         {label: qsTr("Night mode"), sub: "", path: "Displays", page: 1, stack: []},
         {label: qsTr("Focus"), sub: "", path: "Displays", page: 1, stack: []},

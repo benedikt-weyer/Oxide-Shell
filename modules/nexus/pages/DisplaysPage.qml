@@ -17,12 +17,12 @@ PageBase {
     property var detected: null // name -> {make, model, width, height, ...}, or null before detection finishes
     property string detectStatus: qsTr("Detecting connected monitors…")
     property var tablets: null // [{name, pen, touch}], or null if they can't be listed
-    readonly property var tabletMapping: root.cfg?.input_mapping ?? {}
+    readonly property var tabletSettings: root.cfg?.input_devices ?? {}
     // The connected tablets, and the assigned ones that aren't connected.
     readonly property list<string> tabletNames: {
         if (!root.tablets)
             return [];
-        const names = new Set(Object.keys(root.tabletMapping));
+        const names = new Set(Object.keys(root.tabletSettings));
         for (const t of root.tablets)
             names.add(t.name);
         return [...names].sort();
@@ -57,6 +57,8 @@ PageBase {
         if (detail.primary)
             parts.push(qsTr("Primary"));
         parts.push(detail.refresh_rate ? qsTr("%1 Hz").arg((detail.refresh_rate / 1000).toFixed(3).replace(/\.?0+$/, "")) : qsTr("Auto refresh"));
+        if (detail.rotation)
+            parts.push(qsTr("Rotated %1°").arg(detail.rotation));
         if (detail.mirror_of)
             parts.push(qsTr("Mirrors %1").arg(detail.mirror_of));
         else if (detail.position?.right_of)
@@ -109,6 +111,10 @@ PageBase {
 
     title: qsTr("Displays")
 
+    // Monitors may have moved or been turned; the compositor needs a moment
+    // to notice the change.
+    onCfgChanged: redetect.restart()
+
     Component.onCompleted: root.runDetect()
 
     ColumnLayout {
@@ -116,6 +122,13 @@ PageBase {
         anchors.top: parent.top
         width: root.cappedWidth
         spacing: Tokens.spacing.extraSmall / 2
+
+        Timer {
+            id: redetect
+
+            interval: 800
+            onTriggered: root.runDetect()
+        }
 
         CompositorError {}
 
@@ -230,28 +243,49 @@ PageBase {
 
             model: root.tabletNames
 
-            SelectRow {
+            ColumnLayout {
                 id: tabletRow
 
                 required property string modelData
                 required property int index
-                readonly property string assigned: root.tabletMapping[modelData] ?? ""
+                readonly property var settings: root.tabletSettings[modelData] ?? null
+                readonly property string assigned: settings?.output ?? ""
 
-                first: index === 0
-                last: index === tabletRows.count - 1
-                label: modelData
-                subtext: root.describeTablet(modelData)
-                menuItems: targets.instances
-                active: targets.instances.find(i => i.modelData === tabletRow.assigned) ?? null
-                onSelected: item => IronlandCtl.tabletAssign(tabletRow.modelData, (item as TargetItem).modelData, () => {})
+                Layout.fillWidth: true
+                spacing: Tokens.spacing.extraSmall / 2
+                z: targetRow.z + rotationRow.z
 
-                Variants {
-                    id: targets
+                SelectRow {
+                    id: targetRow
 
-                    // "" is automatic. An unplugged assigned monitor stays listed.
-                    model: [...new Set(["", ...Object.keys(root.detected ?? {}).sort(), tabletRow.assigned])]
+                    first: tabletRow.index === 0
+                    label: tabletRow.modelData
+                    subtext: root.describeTablet(tabletRow.modelData)
+                    menuItems: targets.instances
+                    active: targets.instances.find(i => i.modelData === tabletRow.assigned) ?? null
+                    onSelected: item => {
+                        const output = (item as TargetItem).modelData;
+                        IronlandCtl.tabletsSet(tabletRow.modelData, output ? ["--output", output] : ["--auto-output"], () => {});
+                    }
 
-                    TargetItem {}
+                    Variants {
+                        id: targets
+
+                        // "" is automatic. An unplugged assigned monitor stays listed.
+                        model: [...new Set(["", ...Object.keys(root.detected ?? {}).sort(), tabletRow.assigned])]
+
+                        TargetItem {}
+                    }
+                }
+
+                RotationRow {
+                    id: rotationRow
+
+                    last: tabletRow.index === tabletRows.count - 1
+                    label: qsTr("Input rotation")
+                    subtext: qsTr("Added to the monitor's rotation")
+                    degrees: tabletRow.settings?.rotation ?? 0
+                    onRotated: degrees => IronlandCtl.tabletsSet(tabletRow.modelData, ["--rotation", String(degrees)], () => {})
                 }
             }
         }

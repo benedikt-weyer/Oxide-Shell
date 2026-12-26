@@ -139,6 +139,13 @@ PageBase {
             onSelected: item => IronlandCtl.outputsSet(root.name, item.rateMhz ? ["--refresh-mhz", String(item.rateMhz)] : ["--auto-refresh"], () => {})
         }
 
+        RotationRow {
+            label: qsTr("Rotation")
+            menuOnTop: true
+            degrees: root.settings?.rotation ?? 0
+            onRotated: degrees => IronlandCtl.outputsSet(root.name, ["--rotation", String(degrees)], () => {})
+        }
+
         SelectRow {
             last: true
             label: qsTr("Position")
