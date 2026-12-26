@@ -321,6 +321,17 @@ PageBase {
             }
         }
 
+        ToggleRow {
+            Layout.topMargin: Tokens.spacing.medium
+            first: true
+            last: true
+            visible: tabletRows.count > 0
+            text: qsTr("Return cursor after using the pen")
+            subtext: qsTr("Once the pen is lifted away, the cursor goes back to where it was")
+            checked: root.cfg?.cursor.return_after_pen ?? false
+            onToggled: IronlandCtl.setValue("cursor.return_after_pen", checked ? "true" : "false")
+        }
+
         SectionHeader {
             text: qsTr("Colour")
         }
