@@ -190,6 +190,28 @@ Singleton {
         });
     }
 
+    // Points a pen/touch device at a monitor; an empty `output` goes back to
+    // letting the compositor pick one.
+    function tabletAssign(name: string, output: string, callback: var): void {
+        run(output ? ["tablets", "set", name, output] : ["tablets", "unset", name], result => finishEdit(result, callback));
+    }
+
+    // Currently connected pen and touch devices, as `{name, pen, touch}`.
+    // `callback` gets `null` if ironlandctl can't list them (older version).
+    function detectTablets(callback: var): void {
+        run(["tablets", "detect", "--json"], result => {
+            if (!result.success) {
+                callback?.(null);
+                return;
+            }
+            try {
+                callback?.(JSON.parse(result.output));
+            } catch (e) {
+                callback?.(null);
+            }
+        });
+    }
+
     function finishEdit(result: var, callback: var): void {
         if (!result.success) {
             root.lastError = result.error || "ironlandctl failed";

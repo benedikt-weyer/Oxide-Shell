@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import Caelestia.Config
 import qs.components
 import qs.components.controls
@@ -15,6 +16,17 @@ PageBase {
     readonly property var cfg: IronlandCtl.config
     property var detected: null // name -> {make, model, width, height, ...}, or null before detection finishes
     property string detectStatus: qsTr("Detecting connected monitors…")
+    property var tablets: null // [{name, pen, touch}], or null if they can't be listed
+    readonly property var tabletMapping: root.cfg?.input_mapping ?? {}
+    // The connected tablets, and the assigned ones that aren't connected.
+    readonly property list<string> tabletNames: {
+        if (!root.tablets)
+            return [];
+        const names = new Set(Object.keys(root.tabletMapping));
+        for (const t of root.tablets)
+            names.add(t.name);
+        return [...names].sort();
+    }
     readonly property var arrangementMonitors: {
         const out = [];
         for (const n in (root.detected ?? {})) {
@@ -69,7 +81,17 @@ PageBase {
         return `${name} — ${detail.make} ${detail.model} (${detail.width}×${detail.height})`;
     }
 
+    function describeTablet(name: string): string {
+        const tablet = root.tablets?.find(t => t.name === name);
+        if (!tablet)
+            return qsTr("Not connected");
+        if (tablet.pen && tablet.touch)
+            return qsTr("Pen and touch");
+        return tablet.pen ? qsTr("Pen") : qsTr("Touch");
+    }
+
     function runDetect(): void {
+        IronlandCtl.detectTablets(tablets => root.tablets = tablets);
         root.detectStatus = qsTr("Detecting connected monitors…");
         IronlandCtl.detectOutputs(outputs => {
             if (!outputs) {
@@ -189,6 +211,52 @@ PageBase {
         }
 
         SectionHeader {
+            text: qsTr("Pen and touch")
+            visible: tabletRows.count > 0
+        }
+
+        StyledText {
+            Layout.fillWidth: true
+            Layout.bottomMargin: Tokens.spacing.small
+            visible: tabletRows.count > 0
+            text: qsTr("The monitor each tablet or touchscreen points at. Automatic picks the one of the same physical size.")
+            color: Colours.palette.m3onSurfaceVariant
+            font: Tokens.font.label.small
+            wrapMode: Text.WordWrap
+        }
+
+        Repeater {
+            id: tabletRows
+
+            model: root.tabletNames
+
+            SelectRow {
+                id: tabletRow
+
+                required property string modelData
+                required property int index
+                readonly property string assigned: root.tabletMapping[modelData] ?? ""
+
+                first: index === 0
+                last: index === tabletRows.count - 1
+                label: modelData
+                subtext: root.describeTablet(modelData)
+                menuItems: targets.instances
+                active: targets.instances.find(i => i.modelData === tabletRow.assigned) ?? null
+                onSelected: item => IronlandCtl.tabletAssign(tabletRow.modelData, (item as TargetItem).modelData, () => {})
+
+                Variants {
+                    id: targets
+
+                    // "" is automatic. An unplugged assigned monitor stays listed.
+                    model: [...new Set(["", ...Object.keys(root.detected ?? {}).sort(), tabletRow.assigned])]
+
+                    TargetItem {}
+                }
+            }
+        }
+
+        SectionHeader {
             text: qsTr("Colour")
         }
 
@@ -231,5 +299,12 @@ PageBase {
                 IronlandCtl.outputsSet(v, [], () => addField.clear());
             }
         }
+    }
+
+    component TargetItem: MenuItem {
+        required property string modelData
+
+        text: modelData ? root.displayName(modelData) : qsTr("Automatic")
+        activeText: modelData || qsTr("Automatic")
     }
 }
