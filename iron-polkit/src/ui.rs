@@ -1,17 +1,19 @@
 //! The password prompt: a dimmed full-screen overlay layer surface with a
-//! centred dialog. Only one dialog is shown at a time; further requests queue.
+//! centred dialog, mirrored on every monitor. Only one dialog is shown at a
+//! time; further requests queue.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
-use iced::{event, font, keyboard, widget, window};
+use iced::{event, font, keyboard, mouse, widget, window};
 use iced_exwlshell::reexport::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, NewLayerShellSettings, OutputOption,
 };
 use iced_exwlshell::settings::{LayerShellSettings, Settings, StartMode};
+use iced_exwlshell::shell::{self, ShellEvent, ShellReceiver};
 use iced_exwlshell::{daemon, to_exwlshell_message};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -25,6 +27,13 @@ const RETRY_TEXT: &str = "Sorry, that didn't work. Please try again.";
 #[derive(Debug, Clone)]
 enum Message {
     Agent(UiEvent),
+    /// A monitor was connected (its `wl_registry` global name).
+    OutputAdded(u32),
+    OutputRemoved(u32),
+    /// The runtime finished creating one of our surfaces.
+    SurfaceReady(window::Id),
+    /// A click landed outside every control, which unfocuses the input.
+    Refocus,
     Input(String),
     Submit,
     Cancel,
@@ -40,10 +49,19 @@ struct Prompt {
     echo: bool,
 }
 
+/// One monitor's copy of the dialog.
+struct Surface {
+    window: window::Id,
+    /// `None` if no monitor was known yet and the compositor chose one.
+    output: Option<u32>,
+}
+
 struct Dialog {
     request: Request,
     answers: UnboundedSender<Answer>,
-    window: Option<window::Id>,
+    /// Empty while the dialog is queued. All of them show this same state, so
+    /// typing on one monitor shows up on the others.
+    surfaces: Vec<Surface>,
     prompt: Option<Prompt>,
     status: Option<Status>,
     input: String,
@@ -51,39 +69,116 @@ struct Dialog {
     busy: bool,
 }
 
-#[derive(Default)]
 struct App {
     dialogs: VecDeque<Dialog>,
+    /// Connected monitors, by `wl_registry` global name.
+    outputs: BTreeSet<u32>,
+    shell_events: ShellReceiver,
+}
+
+fn open_surface(output: Option<u32>) -> (Surface, Task<Message>) {
+    let (window, open) = Message::layershell_open(NewLayerShellSettings {
+        size: LayerSize::FILL,
+        layer: Layer::Overlay,
+        anchor: Anchor::all(),
+        exclusive_zone: Some(-1),
+        // The compositor sends the keyboard to one of the exclusive surfaces;
+        // which one doesn't matter, as they share the dialog's state.
+        keyboard_interactivity: KeyboardInteractivity::Exclusive,
+        output_option: output.map_or(OutputOption::Active, OutputOption::GlobalName),
+        namespace: Some(NAMESPACE.to_owned()),
+        ..Default::default()
+    });
+    (Surface { window, output }, open)
+}
+
+fn close_surfaces(surfaces: impl IntoIterator<Item = Surface>) -> Task<Message> {
+    Task::batch(
+        surfaces
+            .into_iter()
+            .map(|surface| Task::done(Message::RemoveWindow(surface.window))),
+    )
+}
+
+/// Runs in every window, so the input is focused on whichever surface has the keyboard.
+fn focus_input() -> Task<Message> {
+    widget::operation::focus(PASSWORD_ID)
 }
 
 impl App {
+    fn new(shell_events: ShellReceiver) -> Self {
+        Self {
+            dialogs: VecDeque::new(),
+            outputs: BTreeSet::new(),
+            shell_events,
+        }
+    }
+
     fn dialog_mut(&mut self, cookie: &str) -> Option<&mut Dialog> {
         self.dialogs
             .iter_mut()
             .find(|dialog| dialog.request.cookie == cookie)
     }
 
-    /// Opens the overlay for the dialog at the front of the queue, if it has none yet.
+    /// Shows the dialog at the front of the queue on every monitor it isn't on
+    /// yet. The input is focused once each surface exists (`SurfaceReady`).
     fn open_front(&mut self) -> Task<Message> {
         let Some(dialog) = self.dialogs.front_mut() else {
             return Task::none();
         };
-        if dialog.window.is_some() {
-            return Task::none();
+
+        if self.outputs.is_empty() {
+            if !dialog.surfaces.is_empty() {
+                return Task::none();
+            }
+            let (surface, open) = open_surface(None);
+            dialog.surfaces.push(surface);
+            return open;
         }
 
-        let (id, open) = Message::layershell_open(NewLayerShellSettings {
-            size: LayerSize::FILL,
-            layer: Layer::Overlay,
-            anchor: Anchor::all(),
-            exclusive_zone: Some(-1),
-            keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            output_option: OutputOption::LastOutput,
-            namespace: Some(NAMESPACE.to_owned()),
-            ..Default::default()
-        });
-        dialog.window = Some(id);
-        open.chain(widget::operation::focus(PASSWORD_ID))
+        // Would otherwise sit on top of the copy its monitor gets below.
+        let unplaced = dialog
+            .surfaces
+            .extract_if(.., |surface| surface.output.is_none());
+        let mut tasks = vec![close_surfaces(unplaced)];
+        for &output in &self.outputs {
+            if dialog
+                .surfaces
+                .iter()
+                .all(|surface| surface.output != Some(output))
+            {
+                let (surface, open) = open_surface(Some(output));
+                dialog.surfaces.push(surface);
+                tasks.push(open);
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn on_output_removed(&mut self, output: u32) -> Task<Message> {
+        self.outputs.remove(&output);
+        let Some(dialog) = self.dialogs.front_mut() else {
+            return Task::none();
+        };
+        let gone = dialog
+            .surfaces
+            .extract_if(.., |surface| surface.output == Some(output));
+        close_surfaces(gone).chain(focus_input())
+    }
+
+    fn on_surface_ready(&self, window: window::Id) -> Task<Message> {
+        let wanted = self
+            .dialogs
+            .iter()
+            .flat_map(|dialog| &dialog.surfaces)
+            .any(|surface| surface.window == window);
+        if wanted {
+            focus_input()
+        } else {
+            // The request ended before the surface existed, when closing it
+            // had no effect yet. Left alone it would keep the keyboard.
+            Task::done(Message::RemoveWindow(window))
+        }
     }
 
     fn on_event(&mut self, event: UiEvent) -> Task<Message> {
@@ -92,7 +187,7 @@ impl App {
                 self.dialogs.push_back(Dialog {
                     request,
                     answers,
-                    window: None,
+                    surfaces: Vec::new(),
                     prompt: None,
                     status: None,
                     input: String::new(),
@@ -109,7 +204,7 @@ impl App {
                     dialog.prompt = Some(Prompt { text: prompt, echo });
                     dialog.busy = false;
                 }
-                widget::operation::focus(PASSWORD_ID)
+                focus_input()
             }
             UiEvent::Info {
                 cookie,
@@ -140,8 +235,8 @@ impl App {
                 else {
                     return Task::none();
                 };
-                let close = match self.dialogs.remove(index).and_then(|dialog| dialog.window) {
-                    Some(id) => Task::done(Message::RemoveWindow(id)),
+                let close = match self.dialogs.remove(index) {
+                    Some(dialog) => close_surfaces(dialog.surfaces),
                     None => Task::none(),
                 };
                 Task::batch([close, self.open_front()])
@@ -152,6 +247,13 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Agent(event) => return self.on_event(event),
+            Message::OutputAdded(output) => {
+                self.outputs.insert(output);
+                return self.open_front();
+            }
+            Message::OutputRemoved(output) => return self.on_output_removed(output),
+            Message::SurfaceReady(window) => return self.on_surface_ready(window),
+            Message::Refocus => return focus_input(),
             Message::Input(input) => {
                 if let Some(dialog) = self.dialogs.front_mut()
                     && !dialog.busy
@@ -186,11 +288,12 @@ impl App {
     }
 
     fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let Some(dialog) = self
-            .dialogs
-            .iter()
-            .find(|dialog| dialog.window == Some(window))
-        else {
+        let Some(dialog) = self.dialogs.iter().find(|dialog| {
+            dialog
+                .surfaces
+                .iter()
+                .any(|surface| surface.window == window)
+        }) else {
             return widget::space().into();
         };
 
@@ -205,13 +308,26 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, _status, _window| match event {
+        let input = event::listen_with(|event, status, _window| match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) => Some(Message::Cancel),
+            // The surface clicked on isn't necessarily the one with the
+            // keyboard, so clicking an input can't be relied on to focus it.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if status == event::Status::Ignored => {
+                Some(Message::Refocus)
+            }
             _ => None,
-        })
+        });
+        // Replays the monitors that are already connected.
+        let shell = self.shell_events.listen().filter_map(|event| match event {
+            ShellEvent::OutputAdded(output) => Some(Message::OutputAdded(output.id)),
+            ShellEvent::OutputRemoved(output) => Some(Message::OutputRemoved(output.id)),
+            ShellEvent::NewShell(info) => Some(Message::SurfaceReady(info.window)),
+            _ => None,
+        });
+        Subscription::batch([input, shell])
     }
 }
 
@@ -309,6 +425,7 @@ fn dialog_card(dialog: &Dialog) -> Element<'_, Message> {
 pub fn run(events: UnboundedReceiver<UiEvent>) -> anyhow::Result<()> {
     // `boot` is `Fn`, so the receiver has to be moved out from behind a lock.
     let events = Mutex::new(Some(events));
+    let (shell_broadcast, shell_events) = shell::channel();
 
     daemon(
         move || {
@@ -317,7 +434,10 @@ pub fn run(events: UnboundedReceiver<UiEvent>) -> anyhow::Result<()> {
                 .ok()
                 .and_then(|mut events| events.take())
                 .expect("boot runs once");
-            (App::default(), Task::stream(events).map(Message::Agent))
+            (
+                App::new(shell_events.clone()),
+                Task::stream(events).map(Message::Agent),
+            )
         },
         NAMESPACE,
         App::update,
@@ -336,6 +456,7 @@ pub fn run(events: UnboundedReceiver<UiEvent>) -> anyhow::Result<()> {
             start_mode: StartMode::Background,
             ..Default::default()
         },
+        shell_broadcast,
         ..Default::default()
     })
     .run()?;
