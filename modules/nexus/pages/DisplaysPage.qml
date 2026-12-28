@@ -59,6 +59,8 @@ PageBase {
         parts.push(detail.refresh_rate ? qsTr("%1 Hz").arg((detail.refresh_rate / 1000).toFixed(3).replace(/\.?0+$/, "")) : qsTr("Auto refresh"));
         if (detail.rotation)
             parts.push(qsTr("Rotated %1°").arg(detail.rotation));
+        if (detail.detached_workspaces && root.cfg.workspaces.mode === "combined")
+            parts.push(qsTr("Own workspaces"));
         if (detail.mirror_of)
             parts.push(qsTr("Mirrors %1").arg(detail.mirror_of));
         else if (detail.position?.right_of)

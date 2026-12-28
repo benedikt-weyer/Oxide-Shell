@@ -170,6 +170,14 @@ PageBase {
             onRotated: degrees => IronlandCtl.outputsSet(root.name, ["--rotation", String(degrees)], () => {})
         }
 
+        ToggleRow {
+            text: qsTr("Own workspaces")
+            subtext: IronlandCtl.config?.workspaces.mode === "combined" ? qsTr("Stays put when the other monitors switch workspaces") : qsTr("Only matters while workspaces are combined across monitors")
+            disabled: IronlandCtl.config?.workspaces.mode !== "combined"
+            checked: root.settings?.detached_workspaces ?? false
+            onToggled: IronlandCtl.outputsSet(root.name, checked ? ["--detach-workspaces"] : ["--attach-workspaces"], () => {})
+        }
+
         SelectRow {
             last: !targetRow.visible
             label: qsTr("Position")
