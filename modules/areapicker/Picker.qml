@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import Caelestia
+import Caelestia.Config
 import qs.components
 import qs.components.effects
 import qs.services
@@ -16,6 +17,14 @@ MouseArea {
     required property ShellScreen screen
 
     property bool onClient
+
+    // Whether this screen has been captured once. That first capture happens
+    // before anything is shown, as the compositor asks the user for permission
+    // on it and nobody should select an area just to be asked afterwards. In
+    // freeze mode it is also the picture to select from.
+    property bool ready
+    // Frames to wait for until our own overlay is off the screen
+    property int framesToHide
 
     readonly property real dragThreshold: 6
 
@@ -66,23 +75,25 @@ MouseArea {
         if (root.loader.freeze) {
             save();
         } else {
-            overlay.visible = border.visible = false;
-            screencopy.visible = false;
-            screencopy.active = true;
+            overlay.visible = border.visible = hint.visible = false;
+            framesToHide = 2;
+            Window.window.update();
         }
     }
 
     function save(): void {
+        const view = root.loader.freeze ? firstCapture : screencopy;
         const tmpfile = Qt.resolvedUrl(`/tmp/caelestia-picker-${Quickshell.processId}-${Date.now()}.png`);
-        CUtils.saveItem(screencopy, tmpfile, Qt.rect(Math.ceil(rsx), Math.ceil(rsy), Math.floor(sw), Math.floor(sh)), path => {
+        CUtils.saveItem(view, tmpfile, Qt.rect(Math.ceil(rsx), Math.ceil(rsy), Math.floor(sw), Math.floor(sh)), path => {
             if (root.loader.clipboardOnly) {
-                Quickshell.execDetached(["sh", "-c", "wl-copy --type image/png < " + path]);
+                Quickshell.execDetached(["sh", "-c", 'wl-copy --type image/png < "$1"', "sh", path]);
                 Quickshell.execDetached(["notify-send", "-a", "caelestia-cli", "-i", path, "Screenshot taken", "Screenshot copied to clipboard"]);
             } else {
                 const outDir = Paths.screenshotsdir;
                 const outFile = `${outDir}/screenshot-${Qt.formatDateTime(new Date(), "yyyyMMdd_hhmmss")}.png`;
+                // Copied and saved right away, the editor is only for annotating. Its save dialog suggests the same name.
                 // Positional shell params ($1/$2/$3), not string interpolation, so a save dir with spaces/quotes stays safe
-                Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && exec swappy -f "$2" -o "$3"', "sh", outDir, path, outFile]);
+                Quickshell.execDetached(["sh", "-c", 'wl-copy --type image/png < "$2"; mkdir -p "$1" && cp "$2" "$3"; exec satty -f "$2" -o "$3" --copy-command wl-copy', "sh", outDir, path, outFile]);
             }
             closeAnim.start();
         });
@@ -100,14 +111,19 @@ MouseArea {
         if (loader.freeze)
             clients = clients;
 
-        opacity = 1;
-
         // No window rect to default to anymore (see `clients` above) -
         // always starts centred.
         sx = screen.width / 2 - 100;
         sy = screen.height / 2 - 100;
         ex = screen.width / 2 + 100;
         ey = screen.height / 2 + 100;
+    }
+
+    onReadyChanged: {
+        if (ready) {
+            loader.allowed = true;
+            opacity = 1;
+        }
     }
 
     onPressed: event => {
@@ -192,19 +208,51 @@ MouseArea {
         }
     }
 
+    // Once a frame was swapped, the next one is only drawn after the compositor
+    // has shown it, so after two the overlay can't be in the capture anymore
+    Connections {
+        function onFrameSwapped(): void {
+            root.framesToHide--;
+            if (root.framesToHide > 0)
+                root.Window.window.update();
+            else
+                screencopy.active = true;
+        }
+
+        target: root.Window.window
+        enabled: root.framesToHide > 0
+    }
+
+    Loader {
+        id: firstCapture
+
+        anchors.fill: parent
+        active: root.loader.freeze || !root.ready
+
+        sourceComponent: ScreencopyView {
+            captureSource: root.screen
+
+            onHasContentChanged: {
+                if (hasContent)
+                    root.ready = true;
+            }
+        }
+    }
+
     Loader {
         id: screencopy
 
         asynchronous: true
         anchors.fill: parent
 
-        active: root.loader.freeze
+        active: false
+        visible: false
 
         sourceComponent: ScreencopyView {
             captureSource: root.screen
 
             onHasContentChanged: {
-                if (hasContent && !root.loader.freeze) {
+                if (hasContent) {
                     overlay.visible = border.visible = true;
                     root.save();
                 }

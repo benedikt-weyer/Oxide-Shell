@@ -9,7 +9,7 @@
   brightnessctl,
   networkmanager,
   lm_sensors,
-  swappy,
+  satty,
   wl-clipboard,
   libqalculate,
   bash,
@@ -96,6 +96,20 @@
     ${lib.concatMapStringsSep "\n" (p: "cp -r ${p}/share/caelestia-shell/plugins/* $out/") bundledPluginList}
   '';
 
+  # Saving always goes through the file dialog, the picker has already saved the
+  # screenshot itself: Ctrl+S opens it too, and the save button that writes
+  # without asking is hidden, leaving the "save as" one.
+  satty' = satty.overrideAttrs (prev: {
+    postPatch =
+      (prev.postPatch or "")
+      + ''
+        substituteInPlace src/sketch_board.rs \
+          --replace-fail 'request_render(&[Action::SaveToFile]);' 'request_render(&[Action::SaveToFileAs]);'
+        substituteInPlace src/ui/toolbars.rs \
+          --replace-fail 'set_visible: APP_CONFIG.read().output_filename().is_some()' 'set_visible: false'
+      '';
+  });
+
   runtimeDeps =
     [
       fish
@@ -103,7 +117,7 @@
       brightnessctl
       networkmanager
       lm_sensors
-      swappy
+      satty'
       wl-clipboard
       libqalculate
       bash
