@@ -39,6 +39,8 @@ Variants {
         // (rather than one popup per icon) so opening a menu always closes
         // whichever other one was open.
         property var menuTarget: null
+        // Name and window previews of the icon under the pointer.
+        readonly property alias preview: preview
 
         // Which running windows count as "on this dock", per Config.dock.scope:
         // - Monitor: only this screen's own active workspace.
@@ -191,6 +193,13 @@ Variants {
                     }
                 }
             }
+        }
+
+        DockPreview {
+            id: preview
+
+            maxWidth: win.width - Tokens.padding.large * 2
+            blocked: win.menuTarget !== null
         }
 
         PopupWindow {
@@ -392,6 +401,13 @@ Variants {
         implicitHeight: content.implicitHeight
         z: icon.dragging ? 1 : 0
 
+        Component.onDestruction: {
+            if (icon.dock.preview.hovered === icon)
+                icon.dock.preview.hovered = null;
+            if (icon.dock.preview.target === icon)
+                icon.dock.preview.dismiss();
+        }
+
         Behavior on x {
             enabled: !icon.dragging
 
@@ -427,11 +443,21 @@ Variants {
 
                 MouseArea {
                     anchors.fill: parent
+                    hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     preventStealing: true
                     cursorShape: icon.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
 
+                    onContainsMouseChanged: {
+                        const preview = icon.dock.preview;
+                        if (containsMouse)
+                            preview.hovered = icon;
+                        else if (preview.hovered === icon)
+                            preview.hovered = null;
+                    }
+
                     onPressed: e => {
+                        icon.dock.preview.dismiss();
                         if (icon.pinned && e.button === Qt.LeftButton)
                             icon.grabOffsetX = e.x;
                     }
